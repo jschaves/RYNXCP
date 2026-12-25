@@ -1063,6 +1063,14 @@ if { [[ "$PANEL_SCHEME" == "https" && "$PANEL_PORT" != "443" ]] || \
 fi
 
 log "Restarting RYNXCP"
+# The API runs as rynx and needs to traverse the daemon socket directory.
+# /run is recreated at boot, so reapply the ownership and mode on every run.
+getent group rynx >/dev/null || groupadd --system rynx
+id rynx >/dev/null 2>&1 || \
+  useradd --system --gid rynx --home-dir /var/lib/rynxcp --shell /usr/sbin/nologin rynx
+install -d -m 0755 -o root -g rynx /run/rynxcp
+chown root:rynx /run/rynxcp
+chmod 0755 /run/rynxcp
 systemctl restart rynxd
 systemctl restart rynx-api
 sleep 2

@@ -545,6 +545,17 @@ pub fn validate_daemon_config(cfg: &DaemonConfig) -> CoreResult<()> {
     if cfg.socket_group.trim().is_empty() {
         return Err(crate::CoreError::Config("socket_group is required".into()));
     }
+    let socket_group = cfg.socket_group.trim();
+    if socket_group.len() > 32
+        || socket_group.starts_with('-')
+        || !socket_group
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(crate::CoreError::Config(
+            "socket_group contains invalid characters".into(),
+        ));
+    }
     if cfg.firewall_ssh_port == 0 {
         return Err(crate::CoreError::Config(
             "firewall_ssh_port must be between 1 and 65535".into(),

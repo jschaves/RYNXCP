@@ -44,7 +44,9 @@ chown rynx:rynx /var/log/rynxcp/auth.log
 chmod 0640 /var/log/rynxcp/auth.log
 install -d -m 0755 /var/www/_acme
 install -d -m 0755 /etc/nginx/sites-available/rynxcp /etc/nginx/sites-enabled
-install -d -m 0755 /run/rynxcp
+install -d -m 0755 -o root -g rynx /run/rynxcp
+chown root:rynx /run/rynxcp
+chmod 0755 /run/rynxcp
 
 echo "==> installing binaries"
 install -m 0755 "${BIN_DIR}/rynxd" /usr/local/bin/rynxd

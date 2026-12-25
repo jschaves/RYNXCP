@@ -94,11 +94,18 @@ impl Server {
 
     #[cfg(unix)]
     async fn run_unix(self, ctx: Arc<Context>) -> Result<()> {
-        use nix::unistd::{chown, Gid, Group, Uid};
+        use nix::unistd::{chown, Gid, Uid};
+        use std::os::unix::fs::PermissionsExt;
 
+        let group_gid = ensure_socket_group(&self.cfg.socket_group).await;
         let path = self.cfg.socket_path.clone();
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
+            // rynx-api runs as an unprivileged user and must be able to
+            // traverse the directory. /run is a fresh tmpfs at boot, so this
+            // repair has to happen on every daemon start.
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("cannot chmod {}", parent.display()))?;
         }
         if std::fs::symlink_metadata(&path).is_ok() {
             let _ = std::fs::remove_file(&path);
@@ -106,14 +113,7 @@ impl Server {
         let listener = tokio::net::UnixListener::bind(&path)
             .with_context(|| format!("cannot bind {}", path.display()))?;
 
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660))?;
-        }
-        let group_gid = Group::from_name(&self.cfg.socket_group)
-            .ok()
-            .flatten()
-            .map(|g| g.gid.as_raw());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660))?;
         if let Some(gid) = group_gid {
             if let Err(err) = chown(&path, Some(Uid::from_raw(0)), Some(Gid::from_raw(gid))) {
                 tracing::warn!(error = %err, "could not chown daemon socket");
@@ -121,7 +121,7 @@ impl Server {
         } else {
             tracing::warn!(
                 group = %self.cfg.socket_group,
-                "socket group does not exist; only root may connect"
+                "socket group is unavailable; only root may connect"
             );
         }
 
@@ -164,6 +164,59 @@ impl Server {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+async fn ensure_socket_group(name: &str) -> Option<u32> {
+    use nix::unistd::Group;
+
+    let name = name.trim();
+    let lookup = |name: &str| {
+        Group::from_name(name)
+            .ok()
+            .flatten()
+            .map(|group| group.gid.as_raw())
+    };
+    if let Some(gid) = lookup(name) {
+        return Some(gid);
+    }
+    if name.is_empty()
+        || name.len() > 32
+        || name.starts_with('-')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        tracing::warn!(group = %name, "invalid socket group name");
+        return None;
+    }
+    // Self-heal hosts where the panel group disappeared or was never created.
+    match tokio::process::Command::new("groupadd")
+        .args(["--system", "--", name])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C")
+        .output()
+        .await
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!(
+                group = %name,
+                error = %stderr.trim(),
+                "could not create socket group"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                group = %name,
+                error = %err,
+                "could not run groupadd for socket group"
+            );
+        }
+    }
+    lookup(name)
 }
 
 fn sanitize_actor(raw: &str) -> String {
